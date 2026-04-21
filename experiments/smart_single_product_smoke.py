@@ -8,8 +8,10 @@ import sys, os
 _THIS = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_THIS)
 sys.path.insert(0, _ROOT)
-# Expect SMDP_Agents to be cloned as a sibling directory to this repo.
-sys.path.insert(0, os.path.join(os.path.dirname(_ROOT), "SMDP_Agents"))
+# SMDP_Agents is a sibling directory; put its parent (not itself) on
+# sys.path so 'from SMDP_Agents.agents import SMART' resolves as a
+# PEP 420 namespace-package import.
+sys.path.insert(0, os.path.dirname(_ROOT))
 
 from das_smart import (
     SingleProductPMEnv, SingleProductParams,
