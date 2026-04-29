@@ -49,9 +49,17 @@ class TrainResult:
 
 
 def _obs_to_key(obs) -> Any:
-    """Convert a Gym observation to a hashable state key for the q_table."""
+    """Convert a Gym observation to a hashable state key for the q_table.
+
+    Falls through to a tuple of ints for tabular envs (single-product); for
+    multi-product the agent should be deep and the training loop passes a
+    custom encoder via ``encode_state``, in which case this fn isn't called.
+    """
     if isinstance(obs, (tuple, list)):
-        return tuple(int(x) for x in obs)
+        try:
+            return tuple(int(x) for x in obs)
+        except (TypeError, ValueError):
+            return tuple(obs)
     if isinstance(obs, np.ndarray):
         return tuple(int(x) for x in obs.flatten())
     return obs
@@ -67,6 +75,7 @@ def train_smart(
     log_every: int = 10_000,
     seed: int | None = None,
     action_index_to_label: Callable[[int], int] | None = None,
+    encode_state: Callable[[Any], Any] | None = None,
 ) -> TrainResult:
     """Run one training run and return summary stats.
 
@@ -77,9 +86,19 @@ def train_smart(
 
     The agent's ``action_space`` must be a list of integers matching the
     Option indices (i.e. ``[0, 1, ..., n-1]``).
+
+    ``encode_state`` is an optional callable ``obs -> agent_state``. For the
+    multi-product env, set this to e.g. ``thermometer_encode_state`` so the
+    agent (typically a :class:`DeepQWrapper`) sees a fixed-length feature
+    vector rather than the raw observation tuple.
     """
+    def _to_state(obs):
+        if encode_state is not None:
+            return encode_state(obs)
+        return _obs_to_key(obs)
+
     obs, info = smdp_env.reset(seed=seed)
-    state = _obs_to_key(obs)
+    state = _to_state(obs)
 
     total_reward = 0.0
     total_time = 0.0
@@ -105,7 +124,7 @@ def train_smart(
 
         # Real sojourn time (continuous) from our env, not smdpfier's k_exec.
         sojourn = float(info.get("sojourn_time", 1.0))
-        next_state = _obs_to_key(next_obs)
+        next_state = _to_state(next_obs)
 
         # Track maintenance actions for reporting.
         if action_index_to_label is not None:
@@ -126,7 +145,7 @@ def train_smart(
 
         if terminated or truncated:
             obs, info = smdp_env.reset()
-            state = _obs_to_key(obs)
+            state = _to_state(obs)
 
     return TrainResult(
         avg_reward_rate=(total_reward / total_time) if total_time > 0 else 0.0,
@@ -145,12 +164,18 @@ def evaluate_policy(
     *,
     max_decision_epochs: int,
     seed: int | None = None,
+    encode_state: Callable[[Any], Any] | None = None,
 ) -> TrainResult:
     """Run the greedy (no exploration) policy and report its average reward
     rate. Uses ``agent.eval(state)`` and does not call ``agent.learn(...)``.
     """
+    def _to_state(obs):
+        if encode_state is not None:
+            return encode_state(obs)
+        return _obs_to_key(obs)
+
     obs, info = smdp_env.reset(seed=seed)
-    state = _obs_to_key(obs)
+    state = _to_state(obs)
 
     # Snapshot and disable exploration.
     prev_eps = getattr(agent, "exploration_rate", 0.0)
@@ -177,10 +202,10 @@ def evaluate_policy(
                 n_maint += 1
             total_reward += reward
             total_time += sojourn
-            state = _obs_to_key(next_obs)
+            state = _to_state(next_obs)
             if terminated or truncated:
                 obs, info = smdp_env.reset()
-                state = _obs_to_key(obs)
+                state = _to_state(obs)
     finally:
         agent.exploration_rate = prev_eps
 

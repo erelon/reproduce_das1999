@@ -11,6 +11,14 @@ from .single_product_table1 import (
     build_params,
     list_system_ids,
 )
+from . import multi_product_table3
+from .multi_product_table3 import (
+    TABLE3_SYSTEMS,
+    TABLE4_PRODUCTS,
+    TABLE5_PAPER,
+    MultiProductSystem,
+    ProductParams,
+)
 
 __all__ = [
     "TABLE1_SYSTEMS",
@@ -18,4 +26,10 @@ __all__ = [
     "SingleProductSystem",
     "build_params",
     "list_system_ids",
+    "multi_product_table3",
+    "TABLE3_SYSTEMS",
+    "TABLE4_PRODUCTS",
+    "TABLE5_PAPER",
+    "MultiProductSystem",
+    "ProductParams",
 ]
