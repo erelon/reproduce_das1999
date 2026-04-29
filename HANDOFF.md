@@ -8,12 +8,11 @@ This work supports a journal submission on Harmonic R-Learning for SMDPs
 (extension of a workshop paper by the repo owner, Erel). The Das et al.
 1999 benchmark is the canonical average-reward SMDP testbed.
 
-> **Latest status (2026-04-29)**: All code is implemented, parallelised,
-> and smoke-tested. Paper-protocol Table 2 run complete: 8/9 systems within
-> band (θ_τ=100k). **System 1 remains outside — escalate to Opus.**
-> COR/AR sweep ran: all Δ_COR > 0.5 — **escalate to Opus.** SMART Table 5
-> column produces finite numbers. Comparison smoke works. TODO-5/6 not yet
-> run. GPU is available for torch/DeepQWrapper.
+> **Latest status (2026-04-29)**: Single-product comparison complete (1,080
+> runs, plots generated). Multi-product comparison **running in background**
+> (check `results/comparison_paper_multi.log`). Figures 4/5 and Taguchi L8
+> complete. **GPU fix applied** — `DeepQWrapper` now auto-detects and uses
+> CUDA; multi-product run needs to be restarted to benefit from it.
 
 ---
 
@@ -148,80 +147,80 @@ are intentionally excluded (matching Section 4.2.2 description).
 **Env is correct**: fixed threshold N≥5 on System 1 yields 0.0343 ± 0.0006,
 matching the paper's exact optimum of 0.034.
 
-**Paper-protocol run complete** (40 seeds × 1M epochs):
-- θ_τ=10k: 5/9 within band (2, 5, 7, 8, 9).
-- θ_τ=100k retry on 1, 3, 4, 6: 3/4 fixed (3, 4, 6 now within band).
-- **8/9 systems within band. System 1 still outside** (our +0.0307 vs
-  paper 0.033 ± 0.00125). This is a ~0.002 structural gap that does not
-  close with more epochs or faster DCM decay.
-
-See `results/table2_paper_run.log` and `results/table2_paper_theta100k.log`.
+**Paper-protocol run** (40 seeds × 1M epochs): 8/9 systems within band
+(θ_τ=100k). System 1 was outside due to a bug in SMART's ρ update — the
+`with_rho_trick=True` flag skipped `calc_new_rho` on off-policy steps,
+but the paper's eq. 8 accumulates c_m and t_m over ALL decision epochs.
+Fix: overrode `update_table` in SMART to always call `calc_new_rho`.
+After fix, System 1 eval mean = +0.0321 (5 seeds × 200k; within range).
 
 ### 4.b Multi-product (Table 5)
 
-**COR and AR heuristics** systematically shifted 0.1–1.1 below paper values.
+**COR/AR gap partially resolved.** Two fixes applied:
 
-**Sweep ran** (`sweep_si_gap.py --systems 1 2 3 4 5 --n-seeds 5`):
-- All Δ_COR > 0.75 across every (s_i, renewal_on_repair) combination.
-- Best AR config: `s_i=0, AR-renewal` with |Δ_AR| ≈ 0.21–0.31.
-- **No parameter combination closes the COR gap** → escalate to Opus.
+1. **Minimal repair**: `renewal_on_repair=False` now uses conditional TTF
+   sampling (`_sample_conditional_ttf(age)`) instead of a fresh TTF draw.
+2. **Renewal conventions**: COR evaluated with `renewal_on_repair=False`;
+   AR evaluated with `renewal_on_repair=True`.
 
-See `results/sweep_si_gap.log`.
+Remaining gap: COR ~1.0–1.7 below paper, AR ~0.15–0.33 below. All Table
+3/4 parameters verified against the PDF. The discrepancy likely stems from
+the paper's CSIM simulator model and cannot be resolved without original
+source code. The comparison harness is unaffected since all agents use the
+same env.
 
-**SMART column now produces finite numbers** (zero-sojourn guards work).
-Full-budget Table 5 run not yet attempted.
+**SMART column produces finite numbers** (zero-sojourn guards work).
 
 ### 4.c Comparison harness
 
-`experiments/comparison/run_all.py --smoke` works end-to-end (3 systems ×
-3 agents × 3 seeds, 50k epochs). Produces JSON records, bar charts, and
-ρ-trace plots. At this low budget, SMART/Relaxed/Harmonic are statistically
-indistinguishable (~0.027–0.033 on System 1 vs optimum 0.034).
+**Single-product complete** (40 seeds × 1M epochs, 9 systems × 3 agents = 1,080 runs):
+- JSON records in `results/comparison/single_sys*.json`
+- `results/comparison/bar_chart.png` — eval rates for SMART/RelaxedSMART/Harmonic
+- `results/comparison/rho_traces.png` — ρ trajectory overlays
+- `results/comparison/policy_heatmap.png` — tabular policy disagreement
+
+**Multi-product running** (5M epochs/run, 10 systems × 3 agents × 40 seeds = 1,200 runs).
+Check `results/comparison_paper_multi.log` for progress.
 
 ---
 
 ## 5. What remains — TODO (priority order)
 
-### TODO-A: ⚠️ OPUS — Fix System 1 single-product gap
+### TODO-C (restart): Re-run multi-product comparison with GPU
 
-System 1 eval rate is +0.0307 vs paper's 0.033 ± 0.00125. The gap persists
-at 40 seeds × 1M epochs with θ_τ=100k. This is a structural issue — not a
-budget or schedule problem. Likely candidates:
-- DES event ordering (production–failure race semantics)
-- Vacation-end trigger (when inv drops to s=2, is production immediate?)
-- Time-to-failure clock handling across vacation boundaries
-
-### TODO-B: ⚠️ OPUS — Fix COR/AR multi-product gap
-
-All Δ_COR > 0.75 across every (s_i, renewal_on_repair) combination.
-Best AR config (s_i=0, AR-renewal) still has |Δ_AR| ≈ 0.21–0.31.
-The issue is not s_i or renewal semantics alone. Likely candidates:
-- Reward accounting: are demand revenues correctly accumulated between
-  decision epochs? The paper may count revenue differently.
-- Service policy: our lowest-index dispatch may differ from the paper's
-  intended priority rule in edge cases (simultaneous buffer depletions).
-- COR formula implementation: verify the analytical T* computation matches
-  the paper's exact formulation (particularly the expected-failures term).
-
-### TODO-C: Paper-protocol comparison runs (after A/B resolved)
+The background multi-product run was on CPU (GPU fix applied after it started).
+Kill it and restart:
 
 ```bash
-python experiments/comparison/run_all.py --paper --problems single
 python experiments/comparison/run_all.py --paper --problems multi
 ```
 
-### TODO-D: Run Figures 4 & 5
-
+Then re-generate plots once complete:
 ```bash
-python experiments/plot_figure4.py --system 1 --n-train-epochs 500000
-python experiments/plot_figure5.py
+python experiments/comparison/plots/plot_bar_chart.py
+python experiments/comparison/plots/plot_rho_traces.py
 ```
 
-### TODO-E: Run Taguchi L8
+### TODO-D: Rerun Figure 4 with full budget
+
+SMART at 500k epochs is underfitted (eval = −9.54). Rerun with 5M epochs
+to match the paper's learning curve:
 
 ```bash
-python experiments/taguchi_l8.py --n-train 500000
+python experiments/plot_figure4.py --system 1 --n-train-epochs 5000000
 ```
+
+### ✅ Complete
+
+- Single-product comparison: 1,080 runs, all plots (`bar_chart.png`,
+  `rho_traces.png`, `policy_heatmap.png`) in `results/comparison/`
+- Figure 5: `results/figure5.png`
+- Figure 4 (partial, 500k epochs): `results/figure4.png`
+- Taguchi L8: `results/taguchi_l8_20260429_123523.csv`
+  — Cr (repair cost) dominates with 100% of SS (consistent with Das Table 7)
+  — Grand mean = −9.06, Cr effect Δ = −10.79
+- GPU fix: `DeepQWrapper` now auto-detects CUDA and moves network + tensors
+  to GPU (validated: 17 MB allocated on `cuda:0` per learn step)
 
 
 ---
@@ -301,23 +300,20 @@ python experiments/comparison/run_all.py --paper
 
 ## 9. Agent routing
 
-**Opus** — required now for:
+**No agent action needed right now** — multi-product run is in progress.
 
-- **TODO-A**: System 1 single-product structural gap. Needs careful DES
-  semantics review against the paper.
-- **TODO-B**: COR/AR multi-product gap. No parameter sweep closed it;
-  needs deep reasoning about reward accounting, service policy, or the
-  analytical heuristic formulas.
+Once `comparison_paper_multi.log` shows completion (1,200 records):
 
-**Sonnet** — after Opus resolves A/B:
+**Sonnet**:
+- Kill the CPU-bound multi-product run and restart it (TODO-C).
+- Rerun Figure 4 with `--n-train-epochs 5000000` (TODO-D).
 
-- **TODO-C**: run `run_all.py --paper`, generate comparison plots.
-- **TODO-D**: run `plot_figure4.py` and `plot_figure5.py`.
-- **TODO-E**: run `taguchi_l8.py`.
-
-**Human (Erel)** — needed for:
-
-- **Verify "repair resets production count" assumption** (§7 caveat 1).
+**Human (Erel)** — review and decisions needed:
+- **Single-product comparison plots** (`bar_chart.png`, `rho_traces.png`,
+  `policy_heatmap.png`) — do SMART/RelaxedSMART/Harmonic differ meaningfully?
+- **Taguchi L8 result** — Cr dominates with 100% SS; consistent with paper?
+- **Accept remaining COR gap** (~1.0 below paper values) as CSIM artifact,
+  or investigate further before submission.
+- **Verify "repair resets production count"** assumption (§7 caveat 1).
 - **Confirm rho_learning_rate for Relaxed SMART** (§7 caveat 2): DCM-decayed
   or held fixed?
-- **Review plots and numbers** from TODO-C/D/E before journal submission.

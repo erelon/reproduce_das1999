@@ -69,9 +69,14 @@ class RunRecord:
 
 def eval_heuristic(system_id: int, name: str, T: float, *,
                    n_seeds: int, horizon: float) -> List[RunRecord]:
-    """Evaluate a fixed-threshold policy over ``n_seeds``."""
+    """Evaluate a fixed-threshold policy over ``n_seeds``.
+
+    COR uses minimal-repair convention (renewal_on_repair=False);
+    AR uses full renewal (renewal_on_repair=True)."""
     policy = ThresholdPolicy(T=T, name=name)
-    params = build_params(system_id)
+    # Match the heuristic's renewal assumption in the simulator.
+    renewal = (name != "COR")
+    params = build_params(system_id, renewal_on_repair=renewal)
 
     def _factory():
         return MultiProductPMEnv(params=params, horizon=horizon)

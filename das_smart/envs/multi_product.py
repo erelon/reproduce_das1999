@@ -366,6 +366,11 @@ class MultiProductPMEnv(gym.Env):
                 if self.p.renewal_on_repair:
                     self._age = 0.0
                     self._failure_remaining = self._sample_time_to_failure()
+                else:
+                    # Minimal repair: machine is "as bad as old". Sample
+                    # residual life from the conditional TTF distribution
+                    # given the machine's current (unreset) age.
+                    self._failure_remaining = self._sample_conditional_ttf(self._age)
                 # Decision epoch — return.
                 self._machine = M_VACATION  # transient state until agent decides
                 obs = self._obs()
@@ -433,9 +438,13 @@ class MultiProductPMEnv(gym.Env):
 
         self._current_product = target
         self._machine = M_PRODUCING
-        # Don't refresh failure_remaining unless we're starting from a renewal.
+        # Resample failure_remaining if it's been exhausted.
         if self._failure_remaining <= 0.0:
-            self._failure_remaining = self._sample_time_to_failure()
+            if self.p.renewal_on_repair:
+                self._failure_remaining = self._sample_time_to_failure()
+            else:
+                # Minimal repair: sample conditional residual life given age.
+                self._failure_remaining = self._sample_conditional_ttf(self._age)
         self._production_remaining = self._sample_production(target)
         self._schedule_production_or_failure()
 
@@ -472,6 +481,33 @@ class MultiProductPMEnv(gym.Env):
 
     def _sample_time_to_failure(self) -> float:
         return float(self._rng.gamma(self.p.k, 1.0 / self.p.mu))
+
+    def _sample_conditional_ttf(self, current_age: float) -> float:
+        """Sample residual life given the machine has survived to ``current_age``.
+
+        Under minimal repair (COR convention), after a repair at age *a* the
+        machine is "as bad as old". The next failure occurs at age *a + Δt*
+        where Δt is drawn from the conditional survival distribution:
+
+            P(Δt > x) = (1 − F(a + x)) / (1 − F(a))
+
+        with F the Gamma(k, mu) CDF. We implement this via inverse-CDF:
+
+            Δt = F⁻¹(1 − U · (1 − F(a))) − a,   U ~ Uniform(0,1).
+        """
+        from scipy import stats
+        rv = stats.gamma(a=self.p.k, scale=1.0 / self.p.mu)
+        S_a = float(1.0 - rv.cdf(current_age))   # survival at current age
+        if S_a <= 1e-15:
+            # Machine has essentially used up all its life — next failure
+            # is imminent.  Return a tiny positive value.
+            return 1e-6
+        U = float(self._rng.uniform(0.0, 1.0))
+        target_cdf = 1.0 - U * S_a
+        target_cdf = min(target_cdf, 1.0 - 1e-15)  # avoid ppf(1.0) = inf
+        total_age_at_failure = float(rv.ppf(target_cdf))
+        delta = total_age_at_failure - current_age
+        return max(delta, 1e-6)
 
     def _sample_repair(self) -> float:
         return float(self._rng.gamma(self.p.r, 1.0 / self.p.delta))
