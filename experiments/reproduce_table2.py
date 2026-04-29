@@ -252,24 +252,29 @@ def main() -> int:
     print(f"  eps schedule: theta_0={args.theta_0_eps}, theta_tau={args.theta_tau_eps}")
     print()
 
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
     records: List[RunRecord] = []
     for sid in systems:
         opt = TABLE1_OPTIMAL[sid].optimal
         print(f"System {sid} (paper optimum = {opt:.3f}):")
-        for seed in range(args.n_seeds):
-            rec = run_one(
-                sid, seed,
-                n_epochs=args.n_epochs,
-                eval_epochs=args.eval_epochs,
-                horizon=args.horizon,
-                lr_sched=lr_sched,
-                eps_sched=eps_sched,
-            )
-            records.append(rec)
-            print(f"  seed={rec.seed:>2}  train={rec.train_rate:+.4f}  "
-                  f"eval={rec.eval_rate:+.4f}  rho={rec.rho_final:+.4f}  "
-                  f"n_maint={rec.n_maint_eval:<4}  "
-                  f"({rec.wall_seconds:.1f}s)")
+        with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+            futures = {
+                pool.submit(run_one, sid, seed,
+                            n_epochs=args.n_epochs,
+                            eval_epochs=args.eval_epochs,
+                            horizon=args.horizon,
+                            lr_sched=lr_sched,
+                            eps_sched=eps_sched): seed
+                for seed in range(args.n_seeds)
+            }
+            for f in as_completed(futures):
+                rec = f.result()
+                records.append(rec)
+                print(f"  seed={rec.seed:>2}  train={rec.train_rate:+.4f}  "
+                      f"eval={rec.eval_rate:+.4f}  rho={rec.rho_final:+.4f}  "
+                      f"n_maint={rec.n_maint_eval:<4}  "
+                      f"({rec.wall_seconds:.1f}s)")
         # Per-system running summary for impatient operators.
         rates = [r.eval_rate for r in records if r.system_id == sid]
         if len(rates) > 1:

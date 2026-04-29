@@ -8,11 +8,12 @@ This work supports a journal submission on Harmonic R-Learning for SMDPs
 (extension of a workshop paper by the repo owner, Erel). The Das et al.
 1999 benchmark is the canonical average-reward SMDP testbed.
 
-> **Latest status (2026-04-29)**: All code is implemented and smoke-tested.
-> **What remains is runtime + parallelisation**: running paper-protocol
-> sweeps, interpreting `sweep_si_gap` output, and full comparison runs.
-> All experiment loops currently run seeds **sequentially** — parallelising
-> across seeds is the next code task. GPU is available for torch/DeepQWrapper.
+> **Latest status (2026-04-29)**: All code is implemented, parallelised,
+> and smoke-tested. Paper-protocol Table 2 run complete: 8/9 systems within
+> band (θ_τ=100k). **System 1 remains outside — escalate to Opus.**
+> COR/AR sweep ran: all Δ_COR > 0.5 — **escalate to Opus.** SMART Table 5
+> column produces finite numbers. Comparison smoke works. TODO-5/6 not yet
+> run. GPU is available for torch/DeepQWrapper.
 
 ---
 
@@ -85,7 +86,7 @@ reproduce_das1999/
 │   ├── table5_*.csv/.md       multi-product COR/AR/SMART results
 │   └── comparison/            smoke-test JSON records + plots
 └── table2/
-    └── table2_*.csv/.md       single-product reproduction (7/9 within band)
+    └── table2_*.csv/.md       single-product reproduction (8/9 within band)
 ```
 
 ---
@@ -147,24 +148,28 @@ are intentionally excluded (matching Section 4.2.2 description).
 **Env is correct**: fixed threshold N≥5 on System 1 yields 0.0343 ± 0.0006,
 matching the paper's exact optimum of 0.034.
 
-**SMART training** (5 seeds × 200k epochs, 50k eval): 7/9 systems within
-the paper's 3σ band. Systems 1 and 3 fall short by ~0.002. See
-`table2/table2_20260421_154202.md`.
+**Paper-protocol run complete** (40 seeds × 1M epochs):
+- θ_τ=10k: 5/9 within band (2, 5, 7, 8, 9).
+- θ_τ=100k retry on 1, 3, 4, 6: 3/4 fixed (3, 4, 6 now within band).
+- **8/9 systems within band. System 1 still outside** (our +0.0307 vs
+  paper 0.033 ± 0.00125). This is a ~0.002 structural gap that does not
+  close with more epochs or faster DCM decay.
 
-The paper used 40 seeds × 1M time units. A paper-protocol run has **not**
-been attempted and is expected to close the gap.
+See `results/table2_paper_run.log` and `results/table2_paper_theta100k.log`.
 
 ### 4.b Multi-product (Table 5)
 
-**COR and AR heuristics run** but are systematically shifted 0.1–1.1 below
-the paper's values. The `sweep_si_gap.py` script is ready to identify the
-best `(s_i, renewal_on_repair)` combination; it has not been run yet.
+**COR and AR heuristics** systematically shifted 0.1–1.1 below paper values.
 
-Key levers for closing the gap:
-- `MultiProductParams.renewal_on_repair` flag (default `True`): set to
-  `False` for COR's minimal-repair convention.
-- `build_params(system_id, s_i=..., renewal_on_repair=...)` accepts overrides.
-- `experiments/sweep_si_gap.py` sweeps all s_i strategies × both renewal modes.
+**Sweep ran** (`sweep_si_gap.py --systems 1 2 3 4 5 --n-seeds 5`):
+- All Δ_COR > 0.75 across every (s_i, renewal_on_repair) combination.
+- Best AR config: `s_i=0, AR-renewal` with |Δ_AR| ≈ 0.21–0.31.
+- **No parameter combination closes the COR gap** → escalate to Opus.
+
+See `results/sweep_si_gap.log`.
+
+**SMART column now produces finite numbers** (zero-sojourn guards work).
+Full-budget Table 5 run not yet attempted.
 
 ### 4.c Comparison harness
 
@@ -177,88 +182,42 @@ indistinguishable (~0.027–0.033 on System 1 vs optimum 0.034).
 
 ## 5. What remains — TODO (priority order)
 
-### TODO-0: Parallelise seed loops
+### TODO-A: ⚠️ OPUS — Fix System 1 single-product gap
 
-**All experiment scripts run seeds sequentially.** This is the bottleneck
-for paper-protocol runs (40 seeds × 1M epochs = hours serial). The fix is
-to use `concurrent.futures.ProcessPoolExecutor` (or `joblib`) to fan out
-across seeds, since each seed is fully independent (separate env, separate
-agent, separate RNG).
+System 1 eval rate is +0.0307 vs paper's 0.033 ± 0.00125. The gap persists
+at 40 seeds × 1M epochs with θ_τ=100k. This is a structural issue — not a
+budget or schedule problem. Likely candidates:
+- DES event ordering (production–failure race semantics)
+- Vacation-end trigger (when inv drops to s=2, is production immediate?)
+- Time-to-failure clock handling across vacation boundaries
 
-Files that need parallelisation:
-- `experiments/reproduce_table2.py` — inner loop at line 259: `for seed in range(args.n_seeds)`
-- `experiments/reproduce_table5.py` — `train_smart()` inner loop at line 112: `for seed in range(n_seeds)`
-- `experiments/comparison/run_all.py` — `run_sweep()` inner loop at line 215: `for sd in seeds`
-- `experiments/sweep_si_gap.py` — two `evaluate_threshold_policy` calls per combo (these already loop seeds internally in `policy.py` line 65)
-- `experiments/taguchi_l8.py` — 8 L8 rows, each independent
+### TODO-B: ⚠️ OPUS — Fix COR/AR multi-product gap
 
-**Pattern**: replace the inner `for seed` loop with:
-```python
-from concurrent.futures import ProcessPoolExecutor, as_completed
-with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
-    futures = {pool.submit(run_one, sid, seed, ...): seed for seed in range(n_seeds)}
-    for f in as_completed(futures):
-        rec = f.result()
-        records.append(rec)
-        print(...)
-```
+All Δ_COR > 0.75 across every (s_i, renewal_on_repair) combination.
+Best AR config (s_i=0, AR-renewal) still has |Δ_AR| ≈ 0.21–0.31.
+The issue is not s_i or renewal semantics alone. Likely candidates:
+- Reward accounting: are demand revenues correctly accumulated between
+  decision epochs? The paper may count revenue differently.
+- Service policy: our lowest-index dispatch may differ from the paper's
+  intended priority rule in edge cases (simultaneous buffer depletions).
+- COR formula implementation: verify the analytical T* computation matches
+  the paper's exact formulation (particularly the expected-failures term).
 
-For torch/DeepQWrapper (multi-product), each process gets its own model —
-no shared GPU state. **GPU is available** on this machine; ensure
-`torch.cuda.is_available()` and move models to GPU in
-`multi_product_training.py::build_default_network` and the DeepQWrapper
-forward pass.
-
-### TODO-1: Run paper-protocol for single-product
-
-```bash
-python experiments/reproduce_table2.py --paper
-```
-
-If Systems 1 and 3 are still outside the paper's 3σ band, try `θ_τ = 100,000`.
-
-### TODO-2: Run sweep and close COR/AR gap
-
-```bash
-python experiments/sweep_si_gap.py --systems 1 2 3 4 5 --n-seeds 5
-```
-
-Pick the (s_i, renewal_mode) with smallest |Δ| vs Table 5. Update
-`reproduce_table5.py` to use that config for COR/AR evaluation.
-
-### TODO-3: Verify Table 5 SMART column
-
-```bash
-python experiments/reproduce_table5.py
-```
-
-The SMART column should show finite numbers (zero-sojourn guards are in
-`smart_r.py`). If still NaN, check whether `reproduce_table5.py` actually
-calls `train_multi_product` — it does (line 114), but verify the
-DeepQWrapper is receiving 41-dim float32 tensors.
-
-### TODO-4: Paper-protocol comparison runs
+### TODO-C: Paper-protocol comparison runs (after A/B resolved)
 
 ```bash
 python experiments/comparison/run_all.py --paper --problems single
 python experiments/comparison/run_all.py --paper --problems multi
 ```
 
-Then generate plots:
-```bash
-python experiments/comparison/plots/plot_bar_chart.py
-python experiments/comparison/plots/plot_rho_traces.py
-python experiments/comparison/plots/plot_policy_heatmap.py
-```
-
-### TODO-5: Run Figures 4 & 5
+### TODO-D: Run Figures 4 & 5
 
 ```bash
 python experiments/plot_figure4.py --system 1 --n-train-epochs 500000
 python experiments/plot_figure5.py
 ```
 
-### TODO-6: Run Taguchi L8
+### TODO-E: Run Taguchi L8
 
 ```bash
 python experiments/taguchi_l8.py --n-train 500000
@@ -342,29 +301,23 @@ python experiments/comparison/run_all.py --paper
 
 ## 9. Agent routing
 
-**Sonnet** — all TODOs except where noted:
+**Opus** — required now for:
 
-- **TODO-0** (parallelise): mechanical `ProcessPoolExecutor` refactor.
-  For GPU multi-product, ensure `torch.cuda.is_available()` is used.
-- **TODO-1** through **TODO-6**: execute scripts, check outputs.
+- **TODO-A**: System 1 single-product structural gap. Needs careful DES
+  semantics review against the paper.
+- **TODO-B**: COR/AR multi-product gap. No parameter sweep closed it;
+  needs deep reasoning about reward accounting, service policy, or the
+  analytical heuristic formulas.
 
-**Opus** — escalate if:
+**Sonnet** — after Opus resolves A/B:
 
-- **TODO-2**: sweep shows all Δ_COR and Δ_AR > 0.5 across every
-  (s_i, renewal_on_repair) combination → deeper DES semantics mismatch.
-- **TODO-3**: SMART column still NaN after confirming `smart_r.py` guards
-  are in place and after the minimal debug snippet works → DeepQWrapper
-  internals issue.
-- **TODO-1**: Systems 1 and 3 still outside 3σ band at 1M epochs with
-  `θ_τ = 100,000` → structural issue in env or training loop.
+- **TODO-C**: run `run_all.py --paper`, generate comparison plots.
+- **TODO-D**: run `plot_figure4.py` and `plot_figure5.py`.
+- **TODO-E**: run `taguchi_l8.py`.
 
 **Human (Erel)** — needed for:
 
 - **Verify "repair resets production count" assumption** (§7 caveat 1).
-  This is a modelling assumption that could affect downstream results.
-- **Confirm rho_learning_rate for Relaxed SMART** (§7 caveat 2): should
-  it be DCM-decayed or held fixed? Check your workshop paper.
-- **Review plots and numbers** from TODO-4/5/6 before submitting to journal.
-
-**Rule of thumb**: if the agent has spent 2–3 iterations on a single item
-without progress, write "escalate to Opus" with a summary and stop.
+- **Confirm rho_learning_rate for Relaxed SMART** (§7 caveat 2): DCM-decayed
+  or held fixed?
+- **Review plots and numbers** from TODO-C/D/E before journal submission.

@@ -123,50 +123,60 @@ def parse_args() -> argparse.Namespace:
     return ap.parse_args()
 
 
+def _run_one_row_seed(row_idx, seed, n_train, n_eval):
+    from SMDP_Agents.agents import SMART
+    row = L8[row_idx]
+    params = build_l8_params(row)
+    t0 = time.perf_counter()
+    result = train_multi_product(
+        params=params,
+        agent_cls=SMART,
+        n_train_epochs=n_train,
+        n_eval_epochs=n_eval,
+        seed=seed,
+        lr_sched=DCMSchedule(theta_0=0.1, theta_tau=1e11),
+        eps_sched=DCMSchedule(theta_0=0.1, theta_tau=1e11),
+    )
+    elapsed = time.perf_counter() - t0
+    return L8RunRecord(
+        row_idx=row_idx,
+        Cm=params.Cm, mean_maint_time=0.5 * (params.a + params.b),
+        Cr=params.Cr, mean_repair_time=params.r / params.delta,
+        seed=seed, eval_rate=result.eval_rate,
+        wall_seconds=elapsed,
+    )
+
+
 def main() -> int:
     args = parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_path = os.path.join(args.output_dir, f"taguchi_l8_{stamp}.csv")
 
-    from SMDP_Agents.agents import SMART
+    from concurrent.futures import ProcessPoolExecutor, as_completed
 
     print(f"Taguchi L8: {args.n_train:,} train epochs × {args.n_seeds} seeds per row")
     print(f"Factors: {FACTOR_NAMES}\n")
 
     records: List[L8RunRecord] = []
-    row_means: List[float] = []
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+        futures = {}
+        for row_idx in range(len(L8)):
+            for seed in range(args.n_seeds):
+                futures[pool.submit(_run_one_row_seed, row_idx, seed,
+                                    args.n_train, args.n_eval)] = (row_idx, seed)
+        for f in as_completed(futures):
+            rec = f.result()
+            records.append(rec)
+            print(f"  Row {rec.row_idx+1}/8 seed={rec.seed}  eval={rec.eval_rate:+.4f}  ({rec.wall_seconds:.1f}s)")
 
-    for row_idx, row in enumerate(L8):
-        params = build_l8_params(row)
-        levels = [level_index(row[j]) for j in range(4)]
-        vals = {n: FACTOR_LEVELS[n][lv] for n, lv in zip(FACTOR_NAMES, levels)}
-        print(f"Row {row_idx+1}/8: {vals}")
-
-        seed_rates = []
-        for seed in range(args.n_seeds):
-            t0 = time.perf_counter()
-            result = train_multi_product(
-                params=params,
-                agent_cls=SMART,
-                n_train_epochs=args.n_train,
-                n_eval_epochs=args.n_eval,
-                seed=seed,
-                lr_sched=DCMSchedule(theta_0=0.1, theta_tau=1e11),
-                eps_sched=DCMSchedule(theta_0=0.1, theta_tau=1e11),
-            )
-            elapsed = time.perf_counter() - t0
-            seed_rates.append(result.eval_rate)
-            records.append(L8RunRecord(
-                row_idx=row_idx,
-                Cm=params.Cm, mean_maint_time=0.5 * (params.a + params.b),
-                Cr=params.Cr, mean_repair_time=params.r / params.delta,
-                seed=seed, eval_rate=result.eval_rate,
-                wall_seconds=elapsed,
-            ))
-        row_mean = float(np.mean(seed_rates))
-        row_means.append(row_mean)
-        print(f"  → mean eval rate: {row_mean:+.4f}")
+    # Group by row to compute means
+    row_means_dict: dict = {}
+    for rec in records:
+        row_means_dict.setdefault(rec.row_idx, []).append(rec.eval_rate)
+    row_means: List[float] = [float(np.mean(row_means_dict[i])) for i in range(len(L8))]
+    for i, rm in enumerate(row_means):
+        print(f"Row {i+1}/8 → mean eval rate: {rm:+.4f}")
 
     # ANOVA: main-effect sum of squares for each factor (columns 0–3 of L8).
     y = np.array(row_means)

@@ -78,7 +78,8 @@ def eval_heuristic(system_id: int, name: str, T: float, *,
 
     t_start = time.perf_counter()
     res = evaluate_threshold_policy(_factory, policy,
-                                    n_seeds=n_seeds, horizon=horizon)
+                                    n_seeds=n_seeds, horizon=horizon,
+                                    params=params)
     elapsed = time.perf_counter() - t_start
     records = []
     per_seed = elapsed / max(n_seeds, 1)
@@ -94,13 +95,9 @@ def eval_heuristic(system_id: int, name: str, T: float, *,
     return records
 
 
-def train_smart(system_id: int, *,
-                n_train_epochs: int, n_eval_epochs: int,
-                horizon: float, n_seeds: int,
-                theta_tau_lr: float, theta_tau_eps: float) -> List[RunRecord]:
-    """Train SMART on one system and return per-seed greedy-eval rates."""
+def _train_one_seed(system_id, seed, n_train_epochs, n_eval_epochs,
+                    horizon, theta_tau_lr, theta_tau_eps):
     from SMDP_Agents.agents import SMART
-
     from das_smart.multi_product_training import train_multi_product
     from das_smart.train import DCMSchedule
 
@@ -108,28 +105,46 @@ def train_smart(system_id: int, *,
     lr_sched = DCMSchedule(theta_0=0.1, theta_tau=theta_tau_lr)
     eps_sched = DCMSchedule(theta_0=0.1, theta_tau=theta_tau_eps)
 
+    t_start = time.perf_counter()
+    res = train_multi_product(
+        params=params,
+        agent_cls=SMART,
+        n_train_epochs=n_train_epochs,
+        n_eval_epochs=n_eval_epochs,
+        seed=seed,
+        horizon=horizon,
+        lr_sched=lr_sched,
+        eps_sched=eps_sched,
+    )
+    elapsed = time.perf_counter() - t_start
+    return RunRecord(
+        system_id=system_id, method="SMART", seed=seed,
+        rate=res.eval_rate, n_failures=-1,
+        n_maintenances=res.n_maint_eval,
+        wall_seconds=elapsed,
+    ), res.rho_final, elapsed
+
+
+def train_smart(system_id: int, *,
+                n_train_epochs: int, n_eval_epochs: int,
+                horizon: float, n_seeds: int,
+                theta_tau_lr: float, theta_tau_eps: float) -> List[RunRecord]:
+    """Train SMART on one system and return per-seed greedy-eval rates."""
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
     records: List[RunRecord] = []
-    for seed in range(n_seeds):
-        t_start = time.perf_counter()
-        res = train_multi_product(
-            params=params,
-            agent_cls=SMART,
-            n_train_epochs=n_train_epochs,
-            n_eval_epochs=n_eval_epochs,
-            seed=seed,
-            horizon=horizon,
-            lr_sched=lr_sched,
-            eps_sched=eps_sched,
-        )
-        elapsed = time.perf_counter() - t_start
-        records.append(RunRecord(
-            system_id=system_id, method="SMART", seed=seed,
-            rate=res.eval_rate, n_failures=-1,
-            n_maintenances=res.n_maint_eval,
-            wall_seconds=elapsed,
-        ))
-        print(f"  SMART seed={seed:>2}  eval={res.eval_rate:+.3f}  "
-              f"rho={res.rho_final:+.3f}  ({elapsed:.1f}s)")
+    with ProcessPoolExecutor(max_workers=os.cpu_count() -4) as pool:
+        futures = {
+            pool.submit(_train_one_seed, system_id, seed,
+                        n_train_epochs, n_eval_epochs, horizon,
+                        theta_tau_lr, theta_tau_eps): seed
+            for seed in range(n_seeds)
+        }
+        for f in as_completed(futures):
+            rec, rho_final, elapsed = f.result()
+            records.append(rec)
+            print(f"  SMART seed={rec.seed:>2}  eval={rec.rate:+.3f}  "
+                  f"rho={rho_final:+.3f}  ({elapsed:.1f}s)")
     return records
 
 

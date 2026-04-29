@@ -24,6 +24,7 @@ import argparse
 import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Iterable, List
 
 _THIS = os.path.dirname(os.path.abspath(__file__))
@@ -212,42 +213,50 @@ def run_sweep(*, problems: Iterable[str],
     if "single" in problems:
         for sid in system_ids_single:
             for an in agent_names:
-                for sd in seeds:
-                    rec = run_one_single_product(
-                        system_id=sid, agent_name=an, seed=sd,
-                        n_train_epochs=n_train_epochs_single,
-                        n_eval_epochs=n_eval_epochs_single,
-                        horizon=horizon_single,
-                        theta_tau=theta_tau_single,
-                        rho_learning_rate=rho_learning_rate,
-                    )
-                    out.append(rec)
-                    save_run(rec, output_dir)
-                    print(f"[single sys{sid:>2} {an:<16} seed{sd:>2}] "
-                          f"train={rec.train_rate:+.4f} "
-                          f"eval={rec.eval_rate:+.4f} "
-                          f"rho={rec.rho_final:+.4f} "
-                          f"({rec.wall_seconds:.1f}s)")
+                with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+                    futures = {
+                        pool.submit(run_one_single_product,
+                                    system_id=sid, agent_name=an, seed=sd,
+                                    n_train_epochs=n_train_epochs_single,
+                                    n_eval_epochs=n_eval_epochs_single,
+                                    horizon=horizon_single,
+                                    theta_tau=theta_tau_single,
+                                    rho_learning_rate=rho_learning_rate): sd
+                        for sd in seeds
+                    }
+                    for f in as_completed(futures):
+                        rec = f.result()
+                        out.append(rec)
+                        save_run(rec, output_dir)
+                        print(f"[single sys{rec.system_id:>2} {rec.agent_name:<16} seed{rec.seed:>2}] "
+                              f"train={rec.train_rate:+.4f} "
+                              f"eval={rec.eval_rate:+.4f} "
+                              f"rho={rec.rho_final:+.4f} "
+                              f"({rec.wall_seconds:.1f}s)")
 
     if "multi" in problems:
         for sid in system_ids_multi:
             for an in agent_names:
-                for sd in seeds:
-                    rec = run_one_multi_product(
-                        system_id=sid, agent_name=an, seed=sd,
-                        n_train_epochs=n_train_epochs_multi,
-                        n_eval_epochs=n_eval_epochs_multi,
-                        horizon=horizon_multi,
-                        theta_tau=theta_tau_multi,
-                        rho_learning_rate=rho_learning_rate,
-                    )
-                    out.append(rec)
-                    save_run(rec, output_dir)
-                    print(f"[multi  sys{sid:>2} {an:<16} seed{sd:>2}] "
-                          f"train={rec.train_rate:+.4f} "
-                          f"eval={rec.eval_rate:+.4f} "
-                          f"rho={rec.rho_final:+.4f} "
-                          f"({rec.wall_seconds:.1f}s)")
+                with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+                    futures = {
+                        pool.submit(run_one_multi_product,
+                                    system_id=sid, agent_name=an, seed=sd,
+                                    n_train_epochs=n_train_epochs_multi,
+                                    n_eval_epochs=n_eval_epochs_multi,
+                                    horizon=horizon_multi,
+                                    theta_tau=theta_tau_multi,
+                                    rho_learning_rate=rho_learning_rate): sd
+                        for sd in seeds
+                    }
+                    for f in as_completed(futures):
+                        rec = f.result()
+                        out.append(rec)
+                        save_run(rec, output_dir)
+                        print(f"[multi  sys{rec.system_id:>2} {rec.agent_name:<16} seed{rec.seed:>2}] "
+                              f"train={rec.train_rate:+.4f} "
+                              f"eval={rec.eval_rate:+.4f} "
+                              f"rho={rec.rho_final:+.4f} "
+                              f"({rec.wall_seconds:.1f}s)")
 
     return out
 

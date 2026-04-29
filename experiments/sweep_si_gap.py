@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 _THIS = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_THIS)
@@ -34,6 +35,52 @@ from das_smart.heuristics import (
 )
 
 
+def _compute_s_i(strat_name, S_i):
+    if strat_name == "s_i=0":
+        return tuple(0 for _ in S_i)
+    elif strat_name == "s_i=S//2":
+        return tuple(s // 2 for s in S_i)
+    elif strat_name == "s_i=S-1":
+        return tuple(max(0, s - 1) for s in S_i)
+    elif strat_name == "s_i=S-2":
+        return tuple(max(0, s - 2) for s in S_i)
+    raise ValueError(strat_name)
+
+
+STRATEGY_NAMES = ["s_i=0", "s_i=S//2", "s_i=S-1", "s_i=S-2"]
+
+RENEWAL_MODES = {
+    "AR-renewal":   True,
+    "COR-minimal":  False,
+}
+
+
+def _eval_combo(sys_id, strat_name, renewal_name, renewal, horizon, n_seeds):
+    s = TABLE3_SYSTEMS[sys_id]
+    S_i = tuple(p.S for p in TABLE4_PRODUCTS)
+    s_i = _compute_s_i(strat_name, S_i)
+    T_cor = cor_threshold(s.k, s.mu, s.mean_repair_time, s.mean_maintenance_time)
+    T_ar  = ar_threshold(s.k, s.mu, s.mean_repair_time, s.mean_maintenance_time,
+                          s.Cr, s.Cm)
+    params = build_params(sys_id, s_i=s_i, renewal_on_repair=renewal)
+
+    def _factory(p=params):
+        return MultiProductPMEnv(params=p, horizon=horizon)
+
+    cor_res = evaluate_threshold_policy(
+        _factory, ThresholdPolicy(T=T_cor, name="COR"),
+        n_seeds=n_seeds, horizon=horizon, params=params)
+    ar_res  = evaluate_threshold_policy(
+        _factory, ThresholdPolicy(T=T_ar, name="AR"),
+        n_seeds=n_seeds, horizon=horizon, params=params)
+    paper = TABLE5_PAPER[sys_id]
+    delta_cor = cor_res.avg_reward_rate - paper.cor
+    delta_ar  = ar_res.avg_reward_rate  - paper.ar
+    return (sys_id, strat_name, renewal_name,
+            cor_res.avg_reward_rate, ar_res.avg_reward_rate,
+            delta_cor, delta_ar)
+
+
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Sweep s_i / renewal_on_repair for TODO-3.")
     ap.add_argument("--systems", type=int, nargs="+", default=[1, 2, 3])
@@ -45,55 +92,35 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
 
-    # s_i strategies: each is a function from (S_i tuple) -> s_i tuple
-    strategies = {
-        "s_i=0":    lambda S: tuple(0 for _ in S),
-        "s_i=S//2": lambda S: tuple(s // 2 for s in S),
-        "s_i=S-1":  lambda S: tuple(max(0, s - 1) for s in S),
-        "s_i=S-2":  lambda S: tuple(max(0, s - 2) for s in S),
-    }
-
-    renewal_modes = {
-        "AR-renewal":   True,
-        "COR-minimal":  False,
-    }
-
     header = f"{'Sys':>4}  {'s_i strategy':>12}  {'renewal_on_repair':>18}  "
     header += f"{'COR rate':>10}  {'AR rate':>10}  {'Δ_COR':>8}  {'Δ_AR':>8}"
     print(header)
     print("-" * len(header))
 
+    # Build all combos and run in parallel
+    combos = []
     for sys_id in args.systems:
-        s = TABLE3_SYSTEMS[sys_id]
-        paper = TABLE5_PAPER[sys_id]
-        S_i = tuple(p.S for p in TABLE4_PRODUCTS)
-        T_cor = cor_threshold(s.k, s.mu, s.mean_repair_time, s.mean_maintenance_time)
-        T_ar  = ar_threshold(s.k, s.mu, s.mean_repair_time, s.mean_maintenance_time,
-                              s.Cr, s.Cm)
+        for strat_name in STRATEGY_NAMES:
+            for renewal_name, renewal in RENEWAL_MODES.items():
+                combos.append((sys_id, strat_name, renewal_name, renewal))
 
-        for strat_name, si_fn in strategies.items():
-            s_i = si_fn(S_i)
-            for renewal_name, renewal in renewal_modes.items():
-                params = build_params(sys_id, s_i=s_i, renewal_on_repair=renewal)
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+        futures = {
+            pool.submit(_eval_combo, c[0], c[1], c[2], c[3],
+                        args.horizon, args.n_seeds): c
+            for c in combos
+        }
+        results = []
+        for f in as_completed(futures):
+            results.append(f.result())
 
-                def _factory(p=params):
-                    return MultiProductPMEnv(params=p, horizon=args.horizon)
-
-                cor_res = evaluate_threshold_policy(
-                    _factory, ThresholdPolicy(T=T_cor, name="COR"),
-                    n_seeds=args.n_seeds, horizon=args.horizon)
-                ar_res  = evaluate_threshold_policy(
-                    _factory, ThresholdPolicy(T=T_ar, name="AR"),
-                    n_seeds=args.n_seeds, horizon=args.horizon)
-
-                delta_cor = cor_res.avg_reward_rate - paper.cor
-                delta_ar  = ar_res.avg_reward_rate  - paper.ar
-
-                print(f"{sys_id:>4}  {strat_name:>12}  {renewal_name:>18}  "
-                      f"{cor_res.avg_reward_rate:>+10.3f}  "
-                      f"{ar_res.avg_reward_rate:>+10.3f}  "
-                      f"{delta_cor:>+8.3f}  {delta_ar:>+8.3f}")
-        print()
+    # Sort and print
+    results.sort(key=lambda x: (x[0], x[1], x[2]))
+    for sys_id, strat_name, renewal_name, cor_rate, ar_rate, delta_cor, delta_ar in results:
+        print(f"{sys_id:>4}  {strat_name:>12}  {renewal_name:>18}  "
+              f"{cor_rate:>+10.3f}  {ar_rate:>+10.3f}  "
+              f"{delta_cor:>+8.3f}  {delta_ar:>+8.3f}")
+    print()
 
     return 0
 
